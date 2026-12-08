@@ -129,6 +129,37 @@ weighted = (attention @ v).transpose(0, 2, 1, 3)
 joined = weighted.reshape(x.shape[0], x.shape[1], self.width)
 return joined @ self.out_weight.T + self.out_bias</pre>
 
+<h2>3.1　图像与文本预处理</h2>
+<p>图像预处理先将最短边双三次缩放到 224 像素，再中心裁剪为 224×224，转换为 RGB 后除以 255，并按 OpenCLIP 的通道均值和标准差归一化，输出 <b>[B,3,224,224]</b>。文本预处理依次完成 HTML 反转义、Unicode 规范化、弯引号与连字替换、byte-level BPE 编码；每条文本前加入 SOT=49406，末尾加入 EOT=49407，超过 77 个 token 时截断，不足时补 PAD=0，最终得到 <b>[B,77]</b> 的 int64 token。</p>
+
+<h2>3.2　Patchify 与视觉嵌入</h2>
+<p>先将图像 reshape 为 <b>[B,3,7,32,7,32]</b>，其中两个 7 表示 224/32 的 patch 网格，两个 32 表示 patch 内像素。再 transpose 为 <b>[B,7,7,3,32,32]</b>，最后按行优先顺序展平为 <b>[B,49,3072]</b>。该转置保证每个 patch 的通道像素顺序正确，不能直接用两次 reshape 代替。patch 通过 <b>patches @ patch_weight.T</b> 投影到 768 维；随后拼接重复后的 CLS token，并加入 50 个位置向量，得到 <b>[B,50,768]</b>。</p>
+
+<h2>3.3　多头注意力</h2>
+<p>QKV 合并投影为 <b>[B,L,3D]</b>，切分为三份后分别 reshape 为 <b>[B,L,H,64]</b>，再 transpose 为 <b>[B,H,L,64]</b>。视觉塔中 D=768、H=12，文本塔中 D=512、H=8，单头维度均为 64。K 转置为 <b>[B,H,64,L]</b> 后计算缩放点积分数：</p>
+<div class="math">S = QK<sup>T</sup> / √64</div>
+<p>文本塔在 softmax 前把每个 query 位置之后的 key 分数置为 −10<sup>9</sup>，实现因果注意力；视觉塔不设掩码。为保持 FP32 稳定，沿最后一维减去最大值，再计算 exp 和行归一化。注意力加权得到的 <b>[B,H,L,64]</b> 先转回 <b>[B,L,H,64]</b>，reshape 成 <b>[B,L,D]</b>，最后执行输出投影并加偏置。</p>
+
+<h2>3.4　Transformer Block 的残差结构</h2>
+<p>每个 block 采用 Pre-Norm 结构：输入先做 LayerNorm，再进入多头注意力，并与原输入相加得到第一条残差；随后再次 LayerNorm，执行“线性层 D→4D、erf-GELU、线性层 4D→D”的 MLP，并与当前表示相加得到第二条残差。视觉塔的 4D 为 3072，文本塔的 4D 为 2048。所有原始线性层均使用 weight.T，因为 checkpoint 中权重布局为 [out,in]。</p>
+
+<h2>3.5　视觉塔前向过程</h2>
+<p>视觉输入先经过 pre-LayerNorm，再依次通过 12 个 Transformer Block。编码后取位置 0 的 CLS token，形状由 <b>[B,50,768]</b> 变为 <b>[B,768]</b>；再经过 post-LayerNorm 和 <b>[768,512]</b> 的 visual.proj 得到图像特征。随后计算每个 512 维向量的 L2 范数，将极小范数截断为 10<sup>−12</sup> 并做广播除法，得到单位长度图像向量 <b>[B,512]</b>。</p>
+
+<h2>3.6　文本塔与 EOT 池化</h2>
+<p>文本 token 查表得到 <b>[B,77,512]</b> 的词嵌入，并与位置嵌入相加。随后 12 个 Transformer Block 全部启用 causal=True。输出经过 ln_final 后，用普通 Python 循环定位每条样本的首个 EOT=49407，取出对应 512 维向量并堆叠为 <b>[B,512]</b>。该向量经过 text_projection 和 L2 归一化，得到文本特征。因果注意力使 EOT 能汇聚其左侧所有有效 token，因此不需要额外平均池化。</p>
+
+<h2>3.7　相似度、排序与对称 CLIP 损失</h2>
+<p>由于图像矩阵 I 和文本矩阵 T 的每一行均已单位化，<b>S=IT<sup>T</sup></b> 的每个元素就是图文余弦相似度。对 S 按行排序得到文本到图像检索结果，按列排序得到图像到文本检索结果；排序使用稳定 Python 列表排序，因此同分时保留原始候选顺序。CLIP loss 先将相似度乘以 exp(logit_scale)，对图像→文本和文本→图像两个方向分别执行减最大值、exp、按行求和、log 与正确对 logit 相减，最后对两个方向的平均损失再取平均。</p>
+
+<h2>3.8　实现约定与易错点</h2>
+<ul>
+<li>QKV、输出投影和 MLP 权重均需 <b>weight.T</b>；visual.proj 与 text_projection 已是 [in,out]，不能转置。</li>
+<li>patch 顺序必须由 `B,3,7,32,7,32 → B,7,7,3,32,32` 得到，否则图像块会错位。</li>
+<li>文本 attention 必须开因果掩码；该 checkpoint 不使用额外 padding-key mask。</li>
+<li>图像取 CLS，文本取首个 EOT；两个塔的输出都要做 L2 归一化。</li>
+<li>注意最大值的平移、范数截断和 float32 数据类型，避免溢出或除零。</li>
+</ul>
 <h1>Results</h1>
 <h2>4.1　实验环境与校验方法</h2>
 <p>实验环境为 Windows、Python 3.11.9、NumPy 2.4.6、Pillow 12.3.0。运行 <code>python test.py --check</code> 后，程序会自行编码 10 张图片和 10 段文本，并与教师提供的 <code>reference.npz</code> 逐元素比较；容差为相对误差 5×10<sup>−4</sup>、绝对误差 5×10<sup>−5</sup>。随后计算对称 CLIP loss，并执行 10 个双向检索用例。</p>
@@ -177,12 +208,6 @@ Passed 10/10 curated examples; 10 candidates</pre>
 
 <h2>Conclusion</h2>
 <p>本实验完成了 OpenCLIP ViT-B-32 的 NumPy 前向推理，以及文字到图像、图像到文本的双向检索。9 个 TODO 全部实现，模型输出与教师 FP32 参考一致，对称 CLIP loss 数值有限且接近 0，10 个精选双向检索用例全部命中。实验加深了对 patch embedding、多头注意力、Pre-Norm 残差结构、因果掩码、CLS/EOT 池化、共享嵌入空间与对比学习的理解。</p>
-
-<h2>References</h2>
-<div class="refs">
-<p>[1] Radford A., Kim J. W., Hallacy C., et al. Learning Transferable Visual Models From Natural Language Supervision. ICML, 2021.</p>
-<p>[2] Dosovitskiy A., Beyer L., Kolesnikov A., et al. An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale. ICLR, 2021.</p>
-</div>
 
 <section class="grade">
   <h1>指导教师批阅意见</h1>

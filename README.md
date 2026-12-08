@@ -23,7 +23,7 @@
 
 ## 提交文件
 
-- `实验报告.pdf`：已生成的 7 页 A4 报告；
+- `实验报告.pdf`：已生成的 9 页 A4 报告；
 - `report/main.pdf`：报告副本；
 - `report/main.tex`：可在 Overleaf 使用 XeLaTeX 编译的源文件。
 

@@ -156,7 +156,7 @@ S=I T^\top,\qquad S_{ij}=\cos(i_j,t_j).
 其中 $z=S\cdot e^{\mathrm{logit\_scale}}$。实现中同样先减去行最大值，避免指数溢出。
 
 \section{Implementations}
-9 个 TODO 均按给定函数结构和邻接注释完成，主要实现位置见表~\ref{tab:todo}。
+本节按照程序的实际执行顺序说明 9 个 TODO 的实现。整体流程为：图像预处理与 patch 化、图像/文本嵌入、多头注意力、Transformer Block、视觉塔和文本塔编码、特征投影与归一化、相似度矩阵与双向检索、对称 CLIP 损失。各 TODO 与函数位置见表~\ref{tab:todo}。
 
 \begin{table}[H]
 \centering
@@ -180,7 +180,40 @@ S=I T^\top,\qquad S_{ij}=\cos(i_j,t_j).
 \end{tabularx}
 \end{table}
 
-多头注意力是视觉塔和文本塔共用的核心模块。实现时需要注意原始线性层权重布局为 $[\text{out},\text{in}]$，因此矩阵乘法使用 \texttt{weight.T}；最后的 \texttt{visual.proj} 和 \texttt{text\_projection} 已经是 $[\text{in},\text{out}]$，不能转置。
+\subsection{图像与文本预处理}
+图像预处理负责把任意尺寸图片转换成模型可以接收的固定布局。程序先比较图像宽高，将较短边缩放到 224 像素，再按中心位置裁剪出 $224\times224$ 区域，并转换为 RGB。随后把像素值除以 255，按 OpenCLIP 的 RGB 均值和标准差做逐通道归一化：
+\[
+x'_{c,h,w}=\frac{x_{c,h,w}-\mu_c}{\sigma_c},\qquad c\in\{R,G,B\}.
+\]
+最终张量形状为 $[B,3,224,224]$，其中 B 为批量大小。该步骤由 \texttt{preprocess\_image.py} 完整提供，模型代码直接使用预处理结果，不再做第二次缩放。
+
+文本预处理由 \texttt{preprocess\_text.py} 完成。原始字符串先经过 HTML 反转义、Unicode 规范化、弯引号替换和连字展开，再使用 checkpoint 自带的 byte-level BPE 合并规则编码。每条文本前加入 SOT=49406，末尾加入 EOT=49407；超过 77 个 token 时截断，最后一个位置强制放 EOT，不足时用 PAD=0 补齐。输出 token 张量形状为 $[B,77]$。该 checkpoint 的文本塔使用因果注意力而不使用 padding-key mask，因此预处理阶段只负责构造 token，位置掩码由注意力层处理。
+
+\subsection{Patchify 与视觉嵌入}
+TODO-01 的目标是把连续图像拆成 Transformer 可处理的 patch 序列。首先将 $[B,3,224,224]$ reshape 为
+\[
+[B,3,7,32,7,32],
+\]
+其中两个 7 表示 $224/32$ 的 patch 网格，两个 32 表示每个 patch 的像素高度和宽度。随后使用 transpose 把通道轴和 patch 网格轴移到前面，得到 $[B,7,7,3,32,32]$；最后按行优先顺序将 $7\times7$ 个 patch 展平为 $[B,49,3\times32\times32]=[B,49,3072]$。这里不能直接 reshape，否则会把 patch 的行优先顺序和通道像素顺序混在一起。
+
+TODO-05 完成 patch 的线性投影。权重 \texttt{visual.conv1.weight} 被整理为 $[768,3072]$，因此使用 \texttt{patches @ patch\_weight.T} 得到 $[B,49,768]$。在前端拼接重复后的 CLS token，得到 $[B,50,768]$；再加入长度为 50 的位置编码，得到 Transformer 的输入。CLS 是全图聚合 token，后面用于图像分类式池化。
+
+\subsection{多头注意力}
+TODO-02 负责把宽度 D 拆成 H 个头。输入先 reshape 为 $[B,L,H,64]$，再 transpose 为 $[B,H,L,64]$，使每个头拥有独立的 $L\times64$ 子空间。视觉塔中 $D=768,H=12$，文本塔中 $D=512,H=8$，单头维度均为 64。
+
+TODO-03 先计算合并的 QKV 线性投影：
+\[
+[Q;K;V] = XW_{\mathrm{qkv}}^\top+b_{\mathrm{qkv}},
+\]
+将结果沿最后一维切成三份，并分别执行 \texttt{split\_heads}。K 需要转置为 $[B,H,64,L]$，然后计算缩放点积分数：
+\[
+S=\frac{QK^\top}{\sqrt{64}}.
+\]
+文本塔在计算 softmax 前把每个 query 位置之后的所有 key 分数置为 $-10^9$，从而实现因果注意力。视觉塔不设置这个限制，所有 patch 可以互相看见。为了让 FP32 推理稳定，代码先沿最后一维减去最大值，再取指数并除以每行和：
+\[
+A_{ij}=\frac{\exp(S_{ij}-\max_j S_{ij})}{\sum_j\exp(S_{ij}-\max_j S_{ij})}.
+\]
+注意力输出为 $AV$，随后把 head 轴移回 token 轴并 reshape 为 $[B,L,D]$，最后做输出线性投影并加偏置。
 
 \begin{lstlisting}[language=Python,caption={多头注意力核心代码}]
 qkv = x @ self.qkv_weight.T + self.qkv_bias
@@ -201,6 +234,52 @@ joined = weighted.reshape(x.shape[0], x.shape[1], self.width)
 return joined @ self.out_weight.T + self.out_bias
 \end{lstlisting}
 
+\subsection{Transformer Block 的残差结构}
+TODO-04 将注意力与 MLP 组合成 Pre-Norm 残差块。输入 x 先经过 \texttt{norm1}，再进入多头注意力；注意力输出加上原输入，得到第一条残差路径：
+\[
+h=x+\mathrm{Attention}(\mathrm{LN}(x)).
+\]
+随后 h 经过 \texttt{norm2} 和两层 MLP。第一层把宽度 D 扩展到 4D，视觉塔中为 $768\to3072$，文本塔中为 $512\to2048$；中间使用 OpenCLIP 的 erf 形式 GELU，第二层再把 4D 压回 D。最后加上第二条残差：
+\[
+y=h+W_2\,\mathrm{GELU}(W_1\,\mathrm{LN}(h)+b_1)+b_2.
+\]
+Pre-Norm 让 LayerNorm 位于每个子层之前，残差主干保持恒等路径，有利于 12 层深层网络稳定传播梯度。原始线性层权重布局为 $[\text{out},\text{in}]$，所以所有 MLP 乘法也统一使用 \texttt{weight.T}。
+
+\subsection{视觉塔前向过程}
+TODO-06 在 \texttt{ImageEncoder.\_\_call\_\_} 中串联完整视觉塔。输入先经过 \texttt{ln\_pre}，然后依次执行 12 个 \texttt{TransformerBlock}，每个 block 都不启用因果掩码。编码完成后只取位置 0 的 CLS token，形状从 $[B,50,768]$ 变为 $[B,768]$。CLS 再经过 \texttt{ln\_post} 和 $[768,512]$ 的 \texttt{visual.proj} 得到图像特征。注意该投影矩阵已经是 $[\text{in},\text{out}]$，因此不再转置。
+
+最后按行计算 L2 范数：
+\[
+\ell_i=\sqrt{\sum_{j=1}^{512}o_{ij}^2}.
+\]
+如果长度小于 $10^{-12}$ 就截断到 $10^{-12}$，再用广播除法得到单位长度图像向量 $[B,512]$。这样后续点积就可以直接解释为余弦相似度。
+
+\subsection{文本塔与 EOT 池化}
+TODO-07 首先通过 token ID 查表得到词嵌入，并加上位置嵌入，形状为 $[B,77,512]$。随后依次执行 12 个 \texttt{TransformerBlock}，每个 block 都传入 \texttt{causal=True}。最后对所有 token 应用 \texttt{ln\_final}，再查找每条样本中第一个 EOT=49407 的位置。由于 EOT 在预处理时一定存在，且是有效序列末尾的标记，程序用普通 Python 循环找到它，并把对应位置的 512 维向量堆叠为 $[B,512]$。
+
+池化后的 EOT 向量经过 $[512,512]$ 的 \texttt{text\_projection} 投影，再做与视觉塔相同的 L2 归一化。EOT 之前的所有 token 通过因果注意力汇聚到 EOT 表示中，因此不需要再额外使用平均池化或 CLS token。
+
+\subsection{相似度、排序与对称损失}
+TODO-08 直接计算 $S=IT^\top$。由于 I 和 T 的每一行都已经单位化，$S_{ij}$ 就是第 i 张图片与第 j 条文本的余弦相似度。对 S 的每一行排序得到文本到图像候选，对 S 的每一列排序得到图像到文本候选；TODO-09 使用稳定的 Python 列表排序，因此分数相同时保持原始候选顺序。
+
+对比损失先把相似度乘以可学习的 \texttt{logit\_scale}：
+\[
+z_{ij}=e^{\mathrm{logit\_scale}}S_{ij}.
+\]
+对图像到文本方向，每行减去最大值后计算 log-sum-exp；对文本到图像方向，则对 $z^\top$ 做同样操作。每一行 i 的正确候选列索引仍为 i，因此单行损失为
+\[
+\ell_i=\log\sum_j e^{z_{ij}-m_i}-(z_{ii}-m_i),
+\]
+其中 $m_i$ 是该行最大值。两个方向分别取平均后再取平均，得到最终对称 CLIP loss。由于全程使用 NumPy 的 float32 数组、稳定的最大值平移和纯 Python 标量 log，推理不会因为指数溢出或对数参数为 0 而产生 NaN。
+
+\subsection{实现约定与易错点}
+\begin{enumerate}
+    \item 原始 OpenCLIP 线性层权重是 $[\text{out},\text{in}]$，因此 QKV、输出投影、MLP 都必须使用 \texttt{weight.T}；只有 \texttt{visual.proj} 和 \texttt{text\_projection} 已经是 $[\text{in},\text{out}]$。
+    \item patch 切分必须按 $B,3,7,32,7,32\to B,7,7,3,32,32$ 转置，直接展平会破坏 patch 顺序。
+    \item 文本 attention 必须设置因果遮蔽，否则 EOT 会提前看到后方 PAD；该 checkpoint 不需要额外的 padding-key mask。
+    \item 图像取 CLS，文本取首个 EOT；文本投影后和图像投影后都要做 L2 归一化。
+    \item 验证时使用 float32 结果与教师参考比较，容差为相对误差 $5\times10^{-4}$、绝对误差 $5\times10^{-5}$。
+\end{enumerate}
 \section{Results}
 \subsection{实验环境与校验方法}
 实验环境为 Windows、Python 3.11.9、NumPy 2.4.6、Pillow 12.3.0。运行 \texttt{python test.py --check} 后，程序会自行编码 10 张图片和 10 段文本，并与教师提供的 \texttt{reference.npz} 逐元素比较；容差为相对误差 $5\times10^{-4}$、绝对误差 $5\times10^{-5}$。随后计算对称 CLIP loss，并执行 10 个双向检索用例。
@@ -270,12 +349,6 @@ I2T-05 & 图像→文本 & Preserving the Past for Museum Visitors of the Future
 
 \subsection{Conclusion}
 本实验完成了 OpenCLIP ViT-B-32 的 NumPy 前向推理，以及文字到图像、图像到文本的双向检索。9 个 TODO 全部实现，模型输出与教师 FP32 参考一致，对称 CLIP loss 数值有限且接近 0，10 个精选双向检索用例全部命中。实验加深了对 patch embedding、多头注意力、Pre-Norm 残差结构、因果掩码、CLS/EOT 池化、共享嵌入空间与对比学习的理解。
-
-\section*{References}
-\begin{thebibliography}{9}
-\bibitem{clip} Radford A., Kim J. W., Hallacy C., et al. Learning Transferable Visual Models From Natural Language Supervision. ICML, 2021.
-\bibitem{vit} Dosovitskiy A., Beyer L., Kolesnikov A., et al. An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale. ICLR, 2021.
-\end{thebibliography}
 
 \newpage
 
