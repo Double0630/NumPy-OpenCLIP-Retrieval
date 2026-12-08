@@ -129,8 +129,8 @@ y &= h + W_2\,\mathrm{GELU}(W_1\,\mathrm{LN}(h)+b_1)+b_2.
         \draw[arr] (txt) -- (emb);
         \draw[arr] (emb) -- (texttr);
         \draw[arr] (texttr) -- (tvec);
-        \draw[arr] (ivec.south) -- ++(0,-0.65) -| (sim.east);
-        \draw[arr] (tvec.south) -- ++(0,-0.65) -| (sim.west);
+        \draw[arr] (ivec.east) -- (11.55,0) -- (11.55,-4.35) -- (sim.east);
+        \draw[arr] (tvec.south) -- ++(0,-0.65) -| (sim.north);
     \end{tikzpicture}
     \caption{本项目整体结构：视觉塔与文本塔分别输出 512 维归一化特征，通过点积完成图文双向检索。}
     \label{fig:vit}
@@ -163,19 +163,19 @@ S=I T^\top,\qquad S_{ij}=\cos(i_j,t_j).
 \footnotesize
 \caption{TODO 与实现内容对应关系}
 \label{tab:todo}
-\begin{tabularx}{\linewidth}{>{\centering\arraybackslash}p{1.4cm} >{\raggedright\arraybackslash}p{4.0cm} X}
+\begin{tabularx}{\linewidth}{>{\centering\arraybackslash}p{2.1cm} >{\raggedright\arraybackslash}p{4.0cm} X}
 \toprule
 编号 & 文件/位置 & 核心实现 \\
 \midrule
-TODO-01 & \texttt{ImageEncoder.patchify} & reshape 为 6D，transpose 到 patch-major，再展平为 49×3072 \\
-TODO-02 & \texttt{MultiHeadAttention.}\newline\texttt{split\_heads} & $[B,L,D]\to[B,L,H,64]\to[B,H,L,64]$ \\
-TODO-03 & \texttt{MultiHeadAttention.}\newline\texttt{\_\_call\_\_} & 合并 QKV 投影、稳定 softmax、因果遮蔽、输出投影 \\
-TODO-04 & \texttt{TransformerBlock.}\newline\texttt{\_\_call\_\_} & 两次 LayerNorm、注意力/MLP 与残差连接 \\
-TODO-05 & \texttt{ImageEncoder.embed} & patch 线性投影、CLS 拼接、位置编码相加 \\
-TODO-06 & \texttt{ImageEncoder.}\newline\texttt{\_\_call\_\_} & 12 层编码、CLS 池化、投影和 L2 归一化 \\
-TODO-07 & \texttt{TextEncoder.}\newline\texttt{\_\_call\_\_} & 12 层因果编码、首个 EOT 池化、投影和归一化 \\
-TODO-08 & \texttt{CLIP.similarity} & 计算 $I T^\top$ 余弦相似度矩阵 \\
-TODO-09 & \texttt{CLIP.contrastive\_loss} & 双向 log-sum-exp 交叉熵并取平均 \\
+\mbox{TODO-01} & \texttt{ImageEncoder.patchify} & reshape 为 6D，transpose 到 patch-major，再展平为 49×3072 \\
+\mbox{TODO-02} & \texttt{MultiHeadAttention.}\newline\texttt{split\_heads} & $[B,L,D]\to[B,L,H,64]\to[B,H,L,64]$ \\
+\mbox{TODO-03} & \texttt{MultiHeadAttention.}\newline\texttt{\_\_call\_\_} & 合并 QKV 投影、稳定 softmax、因果遮蔽、输出投影 \\
+\mbox{TODO-04} & \texttt{TransformerBlock.}\newline\texttt{\_\_call\_\_} & 两次 LayerNorm、注意力/MLP 与残差连接 \\
+\mbox{TODO-05} & \texttt{ImageEncoder.embed} & patch 线性投影、CLS 拼接、位置编码相加 \\
+\mbox{TODO-06} & \texttt{ImageEncoder.}\newline\texttt{\_\_call\_\_} & 12 层编码、CLS 池化、投影和 L2 归一化 \\
+\mbox{TODO-07} & \texttt{TextEncoder.}\newline\texttt{\_\_call\_\_} & 12 层因果编码、首个 EOT 池化、投影和归一化 \\
+\mbox{TODO-08} & \texttt{CLIP.similarity} & 计算 $I T^\top$ 余弦相似度矩阵 \\
+\mbox{TODO-09} & \texttt{CLIP.contrastive\_loss} & 双向 log-sum-exp 交叉熵并取平均 \\
 \bottomrule
 \end{tabularx}
 \end{table}
