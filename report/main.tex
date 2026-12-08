@@ -1,0 +1,308 @@
+% !TEX program = xelatex
+\documentclass[a4paper,12pt]{article}
+
+\usepackage{fontspec}
+\usepackage{xeCJK}
+\setCJKmainfont{Noto Serif CJK SC}
+\setCJKsansfont{Noto Sans CJK SC}
+\setCJKmonofont{Noto Sans Mono CJK SC}
+\usepackage{geometry}
+\geometry{left=1in, right=1in, top=1in, bottom=1in}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{xcolor}
+\usepackage{fancyhdr}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{calc}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!45!black,urlcolor=blue!55!black}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{Python 程序设计实验报告}
+\fancyhead[R]{NumPy OpenCLIP 图文检索}
+\fancyfoot[C]{\thepage}
+\setlength{\headheight}{14pt}
+\setlength{\parindent}{2em}
+\setlength{\parskip}{0.35em}
+\renewcommand{\arraystretch}{1.25}
+\captionsetup{font=small,labelfont=bf}
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{gray!5},
+  frame=single,
+  framerule=0.3pt,
+  rulecolor=\color{gray!45},
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false
+}
+
+\begin{document}
+
+\begin{titlepage}
+    \centering
+    \vspace*{1.4cm}
+    {\Huge\bfseries 深 \ 圳 \ 大 \ 学 \ 实 \ 验 \ 报 \ 告\par}
+    \vspace{1.4cm}
+    {\Large
+    \noindent\makebox[3.2cm][l]{\textbf{课程名称}}\underline{\makebox[8.2cm][c]{Python 程序设计}}\\[0.55cm]
+    \noindent\makebox[3.2cm][l]{\textbf{项目名称}}\underline{\makebox[8.2cm][c]{NumPy OpenCLIP 图文双向检索}}\\[0.55cm]
+    \noindent\makebox[3.2cm][l]{\textbf{学\qquad 院}}\underline{\makebox[8.2cm][c]{人工智能学院}}\\[0.55cm]
+    \noindent\makebox[3.2cm][l]{\textbf{专\qquad 业}}\underline{\makebox[8.2cm][c]{（请填写）}}\\[0.55cm]
+    \noindent\makebox[3.2cm][l]{\textbf{指导教师}}\underline{\makebox[8.2cm][c]{舒\quad 婷}}\\[0.55cm]
+    \noindent\makebox[3.2cm][l]{\textbf{报\ 告\ 人}}\underline{\makebox[3.5cm][c]{（请填写）}}
+    \hspace{0.35cm}\textbf{学号}\underline{\makebox[3.2cm][c]{（请填写）}}\\[0.55cm]
+    \noindent\makebox[3.2cm][l]{\textbf{实验时间}}\underline{\makebox[8.2cm][c]{2026 年 12 月}}\\[0.55cm]
+    \noindent\makebox[3.2cm][l]{\textbf{提交时间}}\underline{\makebox[8.2cm][c]{2026 年 12 月 8 日}}
+    \par}
+    \vfill
+    {\Large\bfseries 教务处制\par}
+\end{titlepage}
+
+\pagenumbering{arabic}
+
+\section{Objectives}
+本实验的目标是在不调用 PyTorch、OpenCLIP 或其他深度学习推理框架的前提下，仅使用 NumPy、Pillow 和 Python 标准库，完成微调后 OpenCLIP ViT-B-32 的真实前向推理，并实现“文字找图片”和“图片找 caption/headline”的双向检索。具体任务包括：
+\begin{enumerate}
+    \item 完成图像 patch 切分、线性投影、位置编码以及 12 层视觉 Transformer；
+    \item 完成多头自注意力、Pre-Norm 残差块和 12 层因果文本 Transformer；
+    \item 分别使用 CLS 与 EOT 表示完成图像/文本池化，并投影到 512 维共享空间；
+    \item 实现余弦相似度矩阵、双向排序和对称 CLIP 对比损失；
+    \item 与教师提供的 FP32 参考特征进行数值对比，并验证 5 个文本到图像、5 个图像到文本样例。
+\end{enumerate}
+
+实验使用单个 fine-tuned FP32 权重文件 \texttt{openclip.npz}，包含 151,277,313 个参数。视觉塔为 12 层、宽度 768、12 个注意力头；文本塔为 12 层、宽度 512、8 个注意力头；上下文长度为 77，最终嵌入维度为 512。
+
+\section{Overview}
+\subsection{数据预处理}
+图像预处理遵循 OpenCLIP 的标准流程：将最短边按双三次插值缩放到 224 像素，中心裁剪为 $224\times224$，转换为 RGB 后除以 255，再按通道应用
+\[
+x' = \frac{x-\mu}{\sigma},
+\]
+其中 $\mu=(0.48145466,0.4578275,0.40821073)$，$\sigma=(0.26862954,0.26130258,0.27577711)$。输出张量布局为 $[B,3,224,224]$。
+
+文本预处理使用 checkpoint 自带的 49,408 词表与 BPE merges。输入首先进行 Unicode、HTML 实体、弯引号和连字规范化，然后完成 byte-level BPE。每条文本前加入 SOT=49406，末尾加入 EOT=49407，并补齐或截断到 77 个 token；PAD 编号为 0。
+
+\subsection{ViT-B-32 编码器}
+对 $224\times224$ 图像按 $32\times32$ patch 切分，可得到 $7\times7=49$ 个 patch。每个 patch 展平为 $3\times32\times32=3072$ 维，经线性投影变为 768 维。随后在序列前加入可学习的 CLS token，并叠加 50 个位置向量：
+\[
+X_0=[x_{\mathrm{cls}};x_1;\ldots;x_{49}]+E_{\mathrm{pos}}.
+\]
+视觉塔先执行 LayerNorm，再经过 12 层 Transformer，每层包括多头注意力和两层 MLP：
+\[
+\begin{aligned}
+h &= x + \mathrm{MHA}(\mathrm{LN}(x)),\\
+y &= h + W_2\,\mathrm{GELU}(W_1\,\mathrm{LN}(h)+b_1)+b_2.
+\end{aligned}
+\]
+最终取第 0 个 CLS token，经过 post-LayerNorm 与 $768\times512$ 投影得到图像特征，再做 L2 归一化。
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.88\linewidth]{figs/vit_overview.png}
+    \caption{ViT 与 Transformer Encoder 的基本结构。本项目将原分类头替换为 CLS 线性投影；文本塔采用相同的 Pre-Norm 结构，并使用因果注意力。}
+    \label{fig:vit}
+\end{figure}
+
+\subsection{多头注意力}
+设输入宽度为 $D$、头数为 $H$、单头维度为 $d=64$。将 Q/K/V 从 $[B,L,D]$ 变换为 $[B,H,L,d]$ 后，缩放点积注意力为
+\[
+\mathrm{Attention}(Q,K,V)=\mathrm{softmax}\left(\frac{QK^\top}{\sqrt{d}}\right)V.
+\]
+为保证数值稳定，softmax 前减去每一行的最大值。文本塔对每个 query 位置 $i$ 将 $j>i$ 的分数置为 $-10^9$，从第 $i+1$ 个位置开始的值在 softmax 中接近 0。该 checkpoint 不另外使用 padding-key mask，因为 EOT 左侧的有效 token 不会受到右侧 PAD 的影响。
+
+\subsection{共享空间与双向检索}
+文本塔在 12 层因果 Transformer 与 LayerNorm 后，定位每条样本的首个 EOT token，取其 512 维表示并做 $512\times512$ 文本投影和 L2 归一化。设归一化后的图像矩阵为 $I\in\mathbb{R}^{N\times512}$，文本矩阵为 $T\in\mathbb{R}^{M\times512}$，相似度矩阵为
+\[
+S=I T^\top,\qquad S_{ij}=\cos(i_j,t_j).
+\]
+按行排序得到文本到图像的 Top-$K$，按列排序得到图像到文本的 Top-$K$。对称对比损失对两个方向分别计算交叉熵：
+\[
+\mathcal{L}=\frac{1}{2}\left[\frac{1}{B}\sum_{i=1}^{B}\left(\log\sum_{j=1}^{B}e^{z_{ij}}-z_{ii}\right)
++\frac{1}{B}\sum_{i=1}^{B}\left(\log\sum_{j=1}^{B}e^{z_{ji}}-z_{ii}\right)\right],
+\]
+其中 $z=S\cdot e^{\logit\_scale}$。实现中同样先减去行最大值，避免指数溢出。
+
+\section{Implementations}
+9 个 TODO 均按给定函数结构和邻接注释完成，主要实现位置见表~\ref{tab:todo}。
+
+\begin{table}[H]
+\centering
+\caption{TODO 与实现内容对应关系}
+\label{tab:todo}
+\begin{tabularx}{\linewidth}{>{\centering\arraybackslash}p{1.5cm} p{3.3cm} X}
+\toprule
+编号 & 文件/位置 & 核心实现 \\
+\midrule
+TODO-01 & \texttt{ImageEncoder.patchify} & reshape 为 6D，transpose 到 patch-major，再展平为 49×3072 \\
+TODO-02 & \texttt{MultiHeadAttention.split\_heads} & $[B,L,D]\to[B,L,H,64]\to[B,H,L,64]$ \\
+TODO-03 & \texttt{MultiHeadAttention.\_\_call\_\_} & 合并 QKV 投影、稳定 softmax、因果遮蔽、输出投影 \\
+TODO-04 & \texttt{TransformerBlock.\_\_call\_\_} & 两次 LayerNorm、注意力/MLP 与残差连接 \\
+TODO-05 & \texttt{ImageEncoder.embed} & patch 线性投影、CLS 拼接、位置编码相加 \\
+TODO-06 & \texttt{ImageEncoder.\_\_call\_\_} & 12 层编码、CLS 池化、投影和 L2 归一化 \\
+TODO-07 & \texttt{TextEncoder.\_\_call\_\_} & 12 层因果编码、首个 EOT 池化、投影和归一化 \\
+TODO-08 & \texttt{CLIP.similarity} & 计算 $I T^\top$ 余弦相似度矩阵 \\
+TODO-09 & \texttt{CLIP.contrastive\_loss} & 双向 log-sum-exp 交叉熵并取平均 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+多头注意力是视觉塔和文本塔共用的核心模块。实现时需要注意原始线性层权重布局为 $[\text{out},\text{in}]$，因此矩阵乘法使用 \texttt{weight.T}；最后的 \texttt{visual.proj} 和 \texttt{text\_projection} 已经是 $[\text{in},\text{out}]$，不能转置。
+
+\begin{lstlisting}[language=Python,caption={多头注意力核心代码}]
+qkv = x @ self.qkv_weight.T + self.qkv_bias
+width = qkv.shape[-1] // 3
+q = qkv[:, :, :width]
+k = qkv[:, :, width:2 * width]
+v = qkv[:, :, 2 * width:]
+q, k, v = [self.split_heads(t) for t in (q, k, v)]
+scores = q @ k.transpose(0, 1, 3, 2) / np.sqrt(self.head_dim)
+if causal:
+    for query in range(x.shape[1]):
+        scores[:, :, query, query + 1:] = -1e9
+scores = scores - scores.max(axis=-1, keepdims=True)
+attention = np.exp(scores)
+attention /= attention.sum(axis=-1, keepdims=True)
+weighted = (attention @ v).transpose(0, 2, 1, 3)
+joined = weighted.reshape(x.shape[0], x.shape[1], self.width)
+return joined @ self.out_weight.T + self.out_bias
+\end{lstlisting}
+
+\section{Results}
+\subsection{实验环境与校验方法}
+实验环境为 Windows、Python 3.11.9、NumPy 2.4.6、Pillow 12.3.0。运行 \texttt{python test.py --check} 后，程序会自行编码 10 张图片和 10 段文本，并与教师提供的 \texttt{reference.npz} 逐元素比较；容差为相对误差 $5\times10^{-4}$、绝对误差 $5\times10^{-5}$。随后计算对称 CLIP loss，并执行 10 个双向检索用例。
+
+\begin{table}[H]
+\centering
+\caption{数值校验与检索结果}
+\begin{tabular}{lr}
+\toprule
+指标 & 结果 \\
+\midrule
+图像嵌入形状 & $10\times512$ \\
+文本嵌入形状 & $10\times512$ \\
+嵌入与教师 FP32 参考对比 & 通过 \\
+对称 CLIP loss & $1.2922595728106223\times10^{-5}$ \\
+文本到图像 Top-1 & 5/5 \\
+图像到文本 Top-1 & 5/5 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+在验证图库中，图像向量 L2 长度均在 1 附近；正确图文对的余弦相似度范围为 0.7432 至 0.8119，而最大非对角相似度为 0.6789，说明共享空间能区分验证集中的正确配对。需要强调，这 10 个样例是教师挑选的验证集，10/10 只说明代码与参考模型一致，不能等同于 20,000 条数据上的总体准确率。
+
+\begin{lstlisting}[caption={实际校验输出（节选）}]
+PASS: image/text embeddings agree with teacher FP32 reference
+PASS: symmetric CLIP loss = 1.2922595728106223e-05
+T2I-01 PASS For Naomi Watts, Art Is Like a Tattoo. She Explains How.
+...
+T2I-05 PASS Using the Airbnb Model to Protect the Environment
+I2T-01 PASS The Athletic Lays Off 8 Percent of Staff
+...
+I2T-05 PASS Preserving the Past for Museum Visitors of the Future
+Passed 10/10 curated examples; 10 candidates
+\end{lstlisting}
+
+\begin{longtable}{p{1.5cm}p{4.1cm}p{9.1cm}}
+\caption{双向检索验证用例}\\
+\toprule
+用例 & 方向 & Top-1 结果摘要 \\
+\midrule
+\endfirsthead
+\toprule
+用例 & 方向 & Top-1 结果摘要 \\
+\midrule
+\endhead
+T2I-01 & 文本→图像 & For Naomi Watts, Art Is Like a Tattoo. She Explains How. \\
+T2I-02 & 文本→图像 & Celebrating America, Scoop by Frosty Scoop \\
+T2I-03 & 文本→图像 & Was Mary Todd Lincoln Driven `Mad' by a Vitamin Deficiency? \\
+T2I-04 & 文本→图像 & Millennial Moms-to-Be Don't Hide the Bump \\
+T2I-05 & 文本→图像 & Using the Airbnb Model to Protect the Environment \\
+I2T-01 & 图像→文本 & The Athletic Lays Off 8 Percent of Staff \\
+I2T-02 & 图像→文本 & Weekend Auto Calendar: Pebble, Pebble Everywhere \\
+I2T-03 & 图像→文本 & In Chengdu, Finding Peace in Parks and Heat in Cuisine \\
+I2T-04 & 图像→文本 & Met Museum Plans Michelangelo Exhibition \\
+I2T-05 & 图像→文本 & Preserving the Past for Museum Visitors of the Future \\
+\bottomrule
+\end{longtable}
+
+\section{Discussion}
+\paragraph{正确性。}本次实现没有采用近似模型或预计算特征，而是直接加载真实权重完成全部 Transformer 计算。图像和文本嵌入同时通过教师参考校验，说明 patch 顺序、权重转置、attention 轴变换、因果掩码、CLS/EOT 池化和归一化等关键环节均与参考实现一致。
+
+\paragraph{数值稳定性。}注意力 softmax 和 CLIP loss 都先减去行最大值，避免指数函数在 FP32 下上溢。softmax 的分母沿候选 token 轴求和并保留维度，使广播除法的形状明确；L2 归一化前将极小范数截断为 $10^{-12}$，避免除零。
+
+\paragraph{性能与不足。}当前实现以 NumPy CPU 矩阵乘法为主，GELU 还使用 Python 标量循环，适合教学和小规模验证，但吞吐量低于 GPU 深度学习框架。检索时如果图库未预先编码，需要逐张执行图像塔；后续可将同尺寸图片合成 batch，一次完成编码，并使用矩阵化 GELU、缓存词嵌入或量化权重改善速度与内存占用。
+
+\paragraph{可扩展性。}当前模型是固定 ViT-B-32 配置，视觉宽度、层数、头数和上下文长度写在代码结构中。若要支持更多 checkpoint，可读取 metadata 自动配置各层参数，并为文本塔加入真正的 padding-key mask。检索排序目前使用稳定的 Python 列表排序，Top-K 较小时已足够；大规模图库可进一步采用分块矩阵乘法或近似最近邻索引。
+
+\subsection{Conclusion}
+本实验完成了 OpenCLIP ViT-B-32 的 NumPy 前向推理，以及文字到图像、图像到文本的双向检索。9 个 TODO 全部实现，模型输出与教师 FP32 参考一致，对称 CLIP loss 数值有限且接近 0，10 个精选双向检索用例全部命中。实验加深了对 patch embedding、多头注意力、Pre-Norm 残差结构、因果掩码、CLS/EOT 池化、共享嵌入空间与对比学习的理解。
+
+\section*{References}
+\begin{thebibliography}{9}
+\bibitem{clip} Radford A., Kim J. W., Hallacy C., et al. Learning Transferable Visual Models From Natural Language Supervision. ICML, 2021.
+\bibitem{vit} Dosovitskiy A., Beyer L., Kolesnikov A., et al. An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale. ICLR, 2021.
+\end{thebibliography}
+
+\newpage
+
+% ============================================================
+% 批阅与成绩评定页（沿用 SZU 模板）
+% ============================================================
+\begin{tikzpicture}[remember picture, overlay]
+  \draw[thick]
+    ($(current page.north west)+(2cm,-3cm)$)
+    rectangle
+    ($(current page.south east)+(-2cm,3.5cm)$);
+\end{tikzpicture}
+
+\vspace{1cm}
+
+\noindent \textbf{指导教师批阅意见：}
+\vspace{6cm}
+\hfill
+
+\vspace{1cm}
+
+\noindent \textbf{成绩评定：}
+\vspace{2cm}
+\hfill
+
+\vspace{1cm}
+
+\noindent
+\hfill
+\textbf{指导教师签字：}\quad\quad\quad\quad\quad\\[0.5cm]
+
+\hfill
+\textbf{年}\quad\quad
+\textbf{月}\quad\quad
+\textbf{日}\quad
+
+\vspace{1cm}
+
+\noindent \textbf{备注：}
+
+\begin{tikzpicture}[remember picture, overlay]
+  \node[
+    anchor=north west,
+    inner sep=0pt,
+    text width=\dimexpr\paperwidth-4cm\relax
+  ] at ($(current page.south west)+(2cm,3.1cm)$) {
+    \begin{minipage}{\dimexpr\paperwidth-4cm\relax}
+      \small
+      \noindent
+      \textbf{注：}\;1、报告内的项目或内容设置，可根据实际情况加以调整和补充。\\[0.2cm]
+      \phantom{\textbf{注：}\;}2、教师批改学生实验报告时间应在学生提交实验报告时间后 10 日内。
+    \end{minipage}
+  };
+\end{tikzpicture}
+\end{document}
