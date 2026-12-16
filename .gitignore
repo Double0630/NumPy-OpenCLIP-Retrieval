@@ -11,3 +11,4 @@ report/*.fdb_latexmk
 report/*.synctex.gz
 report/.edge-profile*
 report/preview_*.png
+report/build/

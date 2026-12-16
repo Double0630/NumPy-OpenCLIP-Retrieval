@@ -3,9 +3,15 @@
 
 \usepackage{fontspec}
 \usepackage{xeCJK}
-\setCJKmainfont{Noto Serif CJK SC}
-\setCJKsansfont{Noto Sans CJK SC}
-\setCJKmonofont{Noto Sans Mono CJK SC}
+\IfFontExistsTF{Noto Serif CJK SC}
+  {\setCJKmainfont{Noto Serif CJK SC}}
+  {\setCJKmainfont[AutoFakeBold=2]{SimSun}}
+\IfFontExistsTF{Noto Sans CJK SC}
+  {\setCJKsansfont{Noto Sans CJK SC}}
+  {\setCJKsansfont{Microsoft YaHei}}
+\IfFontExistsTF{Noto Sans Mono CJK SC}
+  {\setCJKmonofont{Noto Sans Mono CJK SC}}
+  {\setCJKmonofont{SimHei}}
 \usepackage{geometry}
 \geometry{left=1in, right=1in, top=1in, bottom=1in}
 \usepackage{amsmath,amssymb}
@@ -31,6 +37,7 @@
 \setlength{\headheight}{15pt}
 \setlength{\parindent}{2em}
 \setlength{\parskip}{0.35em}
+\setlength{\emergencystretch}{2em}
 \renewcommand{\arraystretch}{1.25}
 \captionsetup{font=small,labelfont=bf}
 \lstset{
@@ -61,7 +68,7 @@
     \noindent\makebox[3.2cm][l]{\textbf{报\ 告\ 人}}\underline{\makebox[3.5cm][c]{（请填写）}}
     \hspace{0.35cm}\textbf{学号}\underline{\makebox[3.2cm][c]{（请填写）}}\\[0.55cm]
     \noindent\makebox[3.2cm][l]{\textbf{实验时间}}\underline{\makebox[8.2cm][c]{2026 年 12 月}}\\[0.55cm]
-    \noindent\makebox[3.2cm][l]{\textbf{提交时间}}\underline{\makebox[8.2cm][c]{2026 年 12 月 8 日}}
+    \noindent\makebox[3.2cm][l]{\textbf{提交时间}}\underline{\makebox[8.2cm][c]{2026 年 12 月 16 日}}
     \par}
     \vfill
     {\Large\bfseries 教务处制\par}
@@ -315,7 +322,7 @@ I2T-05 PASS Preserving the Past for Museum Visitors of the Future
 Passed 10/10 curated examples; 10 candidates
 \end{lstlisting}
 
-\begin{longtable}{p{1.5cm}p{4.1cm}p{9.1cm}}
+\begin{longtable}{p{1.5cm}p{4.1cm}p{9.0cm}}
 \caption{双向检索验证用例}\\
 \toprule
 用例 & 方向 & Top-1 结果摘要 \\
@@ -346,6 +353,16 @@ I2T-05 & 图像→文本 & Preserving the Past for Museum Visitors of the Future
 \paragraph{性能与不足。}当前实现以 NumPy CPU 矩阵乘法为主，GELU 还使用 Python 标量循环，适合教学和小规模验证，但吞吐量低于 GPU 深度学习框架。检索时如果图库未预先编码，需要逐张执行图像塔；后续可将同尺寸图片合成 batch，一次完成编码，并使用矩阵化 GELU、缓存词嵌入或量化权重改善速度与内存占用。
 
 \paragraph{可扩展性。}当前模型是固定 ViT-B-32 配置，视觉宽度、层数、头数和上下文长度写在代码结构中。若要支持更多 checkpoint，可读取 metadata 自动配置各层参数，并为文本塔加入真正的 padding-key mask。检索排序目前使用稳定的 Python 列表排序，Top-K 较小时已足够；大规模图库可进一步采用分块矩阵乘法或近似最近邻索引。
+
+\subsection{Personal Contribution（个人贡献）}
+本项目由报告人围绕九个 TODO 完成以下工作：
+\begin{enumerate}
+    \item 独立补全图像塔与文本塔的 NumPy 前向计算，包括 patchify、多头注意力、Pre-Norm Transformer Block、CLS/EOT 池化、特征投影和 L2 归一化；
+    \item 实现图像—文本余弦相似度矩阵、稳定 Top-$K$ 排序以及双向对称 CLIP 对比损失；
+    \item 使用教师提供的 FP32 参考特征完成数值一致性校验，并运行 5 个文本到图像和 5 个图像到文本用例，整理 loss 与相似度结果；
+    \item 绘制项目结构图、撰写实验报告，并完成代码、README、依赖清单和 GitHub 仓库的整理与发布。
+\end{enumerate}
+教师提供的预处理模块、FP32 权重、参考特征和测试脚手架作为项目基础，不计入个人贡献范围。
 
 \subsection{Conclusion}
 本实验完成了 OpenCLIP ViT-B-32 的 NumPy 前向推理，以及文字到图像、图像到文本的双向检索。9 个 TODO 全部实现，模型输出与教师 FP32 参考一致，对称 CLIP loss 数值有限且接近 0，10 个精选双向检索用例全部命中。实验加深了对 patch embedding、多头注意力、Pre-Norm 残差结构、因果掩码、CLS/EOT 池化、共享嵌入空间与对比学习的理解。
