@@ -63,10 +63,10 @@
     \noindent\makebox[3.2cm][l]{\textbf{课程名称}}\underline{\makebox[8.2cm][c]{Python 程序设计}}\\[0.55cm]
     \noindent\makebox[3.2cm][l]{\textbf{项目名称}}\underline{\makebox[8.2cm][c]{NumPy OpenCLIP 图文双向检索}}\\[0.55cm]
     \noindent\makebox[3.2cm][l]{\textbf{学\qquad 院}}\underline{\makebox[8.2cm][c]{人工智能学院}}\\[0.55cm]
-    \noindent\makebox[3.2cm][l]{\textbf{专\qquad 业}}\underline{\makebox[8.2cm][c]{（请填写）}}\\[0.55cm]
+    \noindent\makebox[3.2cm][l]{\textbf{专\qquad 业}}\underline{\makebox[8.2cm][c]{人工智能IEEE荣誉班}}\\[0.55cm]
     \noindent\makebox[3.2cm][l]{\textbf{指导教师}}\underline{\makebox[8.2cm][c]{舒\quad 婷}}\\[0.55cm]
-    \noindent\makebox[3.2cm][l]{\textbf{报\ 告\ 人}}\underline{\makebox[3.5cm][c]{（请填写）}}
-    \hspace{0.35cm}\textbf{学号}\underline{\makebox[3.2cm][c]{（请填写）}}\\[0.55cm]
+    \noindent\makebox[3.2cm][l]{\textbf{报\ 告\ 人}}\underline{\makebox[3.5cm][c]{庞文双}}
+    \hspace{0.35cm}\textbf{学号}\underline{\makebox[3.2cm][c]{2025681100}}\\[0.55cm]
     \noindent\makebox[3.2cm][l]{\textbf{实验时间}}\underline{\makebox[8.2cm][c]{2026 年 12 月}}\\[0.55cm]
     \noindent\makebox[3.2cm][l]{\textbf{提交时间}}\underline{\makebox[8.2cm][c]{2026 年 12 月 16 日}}
     \par}
@@ -196,16 +196,16 @@ x'_{c,h,w}=\frac{x_{c,h,w}-\mu_c}{\sigma_c},\qquad c\in\{R,G,B\}.
 
 文本预处理由 \texttt{preprocess\_text.py} 完成。原始字符串先经过 HTML 反转义、Unicode 规范化、弯引号替换和连字展开，再使用 checkpoint 自带的 byte-level BPE 合并规则编码。每条文本前加入 SOT=49406，末尾加入 EOT=49407；超过 77 个 token 时截断，最后一个位置强制放 EOT，不足时用 PAD=0 补齐。输出 token 张量形状为 $[B,77]$。该 checkpoint 的文本塔使用因果注意力而不使用 padding-key mask，因此预处理阶段只负责构造 token，位置掩码由注意力层处理。
 
-\subsection{Patchify 与视觉嵌入}
+\subsection{Patchify 与视觉嵌入（TODO-01、TODO-05）}
 TODO-01 的目标是把连续图像拆成 Transformer 可处理的 patch 序列。首先将 $[B,3,224,224]$ reshape 为
 \[
 [B,3,7,32,7,32],
 \]
 其中两个 7 表示 $224/32$ 的 patch 网格，两个 32 表示每个 patch 的像素高度和宽度。随后使用 transpose 把通道轴和 patch 网格轴移到前面，得到 $[B,7,7,3,32,32]$；最后按行优先顺序将 $7\times7$ 个 patch 展平为 $[B,49,3\times32\times32]=[B,49,3072]$。这里不能直接 reshape，否则会把 patch 的行优先顺序和通道像素顺序混在一起。
 
-TODO-05 完成 patch 的线性投影。权重 \texttt{visual.conv1.weight} 被整理为 $[768,3072]$，因此使用 \texttt{patches @ patch\_weight.T} 得到 $[B,49,768]$。在前端拼接重复后的 CLS token，得到 $[B,50,768]$；再加入长度为 50 的位置编码，得到 Transformer 的输入。CLS 是全图聚合 token，后面用于图像分类式池化。
+TODO-05 完成 patch 的线性投影。权重 \texttt{visual.conv1.weight} 被整理为 $[768,3072]$，因此使用 \texttt{patches @ patch\_weight.T} 得到 $[B,49,768]$。在前端拼接重复后的 CLS token，得到 $[B,50,768]$；再加入长度为 50 的位置编码，得到 Transformer 的输入。CLS 是全图聚合 token，后面仿照分类模型使用 CLS 作为全图表示。
 
-\subsection{多头注意力}
+\subsection{多头注意力（TODO-02、TODO-03）}
 TODO-02 负责把宽度 D 拆成 H 个头。输入先 reshape 为 $[B,L,H,64]$，再 transpose 为 $[B,H,L,64]$，使每个头拥有独立的 $L\times64$ 子空间。视觉塔中 $D=768,H=12$，文本塔中 $D=512,H=8$，单头维度均为 64。
 
 TODO-03 先计算合并的 QKV 线性投影：
@@ -241,7 +241,7 @@ joined = weighted.reshape(x.shape[0], x.shape[1], self.width)
 return joined @ self.out_weight.T + self.out_bias
 \end{lstlisting}
 
-\subsection{Transformer Block 的残差结构}
+\subsection{Transformer Block 的残差结构（TODO-04）}
 TODO-04 将注意力与 MLP 组合成 Pre-Norm 残差块。输入 x 先经过 \texttt{norm1}，再进入多头注意力；注意力输出加上原输入，得到第一条残差路径：
 \[
 h=x+\mathrm{Attention}(\mathrm{LN}(x)).
@@ -252,7 +252,7 @@ y=h+W_2\,\mathrm{GELU}(W_1\,\mathrm{LN}(h)+b_1)+b_2.
 \]
 Pre-Norm 让 LayerNorm 位于每个子层之前，残差主干保持恒等路径，有利于 12 层深层网络稳定传播梯度。原始线性层权重布局为 $[\text{out},\text{in}]$，所以所有 MLP 乘法也统一使用 \texttt{weight.T}。
 
-\subsection{视觉塔前向过程}
+\subsection{视觉塔前向过程（TODO-06）}
 TODO-06 在 \texttt{ImageEncoder.\_\_call\_\_} 中串联完整视觉塔。输入先经过 \texttt{ln\_pre}，然后依次执行 12 个 \texttt{TransformerBlock}，每个 block 都不启用因果掩码。编码完成后只取位置 0 的 CLS token，形状从 $[B,50,768]$ 变为 $[B,768]$。CLS 再经过 \texttt{ln\_post} 和 $[768,512]$ 的 \texttt{visual.proj} 得到图像特征。注意该投影矩阵已经是 $[\text{in},\text{out}]$，因此不再转置。
 
 最后按行计算 L2 范数：
@@ -261,12 +261,12 @@ TODO-06 在 \texttt{ImageEncoder.\_\_call\_\_} 中串联完整视觉塔。输入
 \]
 如果长度小于 $10^{-12}$ 就截断到 $10^{-12}$，再用广播除法得到单位长度图像向量 $[B,512]$。这样后续点积就可以直接解释为余弦相似度。
 
-\subsection{文本塔与 EOT 池化}
+\subsection{文本塔与 EOT 池化（TODO-07）}
 TODO-07 首先通过 token ID 查表得到词嵌入，并加上位置嵌入，形状为 $[B,77,512]$。随后依次执行 12 个 \texttt{TransformerBlock}，每个 block 都传入 \texttt{causal=True}。最后对所有 token 应用 \texttt{ln\_final}，再查找每条样本中第一个 EOT=49407 的位置。由于 EOT 在预处理时一定存在，且是有效序列末尾的标记，程序用普通 Python 循环找到它，并把对应位置的 512 维向量堆叠为 $[B,512]$。
 
 池化后的 EOT 向量经过 $[512,512]$ 的 \texttt{text\_projection} 投影，再做与视觉塔相同的 L2 归一化。EOT 之前的所有 token 通过因果注意力汇聚到 EOT 表示中，因此不需要再额外使用平均池化或 CLS token。
 
-\subsection{相似度、排序与对称损失}
+\subsection{相似度、排序与对称损失（TODO-08、TODO-09）}
 TODO-08 直接计算 $S=IT^\top$。由于 I 和 T 的每一行都已经单位化，$S_{ij}$ 就是第 i 张图片与第 j 条文本的余弦相似度。对 S 的每一行排序得到文本到图像候选，对 S 的每一列排序得到图像到文本候选；TODO-09 使用稳定的 Python 列表排序，因此分数相同时保持原始候选顺序。
 
 对比损失先把相似度乘以可学习的 \texttt{logit\_scale}：
@@ -301,12 +301,16 @@ z_{ij}=e^{\mathrm{logit\_scale}}S_{ij}.
 图像嵌入形状 & $10\times512$ \\
 文本嵌入形状 & $10\times512$ \\
 嵌入与教师 FP32 参考对比 & 通过 \\
+图像嵌入最大绝对误差 & $4.31\times10^{-7}$ \\
+文本嵌入最大绝对误差 & $2.55\times10^{-7}$ \\
 对称 CLIP loss & $1.2922595728106223\times10^{-5}$ \\
 文本到图像 Top-1 & 5/5 \\
 图像到文本 Top-1 & 5/5 \\
 \bottomrule
 \end{tabular}
 \end{table}
+
+逐元素误差方面，图像嵌入最大绝对误差为 $4.31\times10^{-7}$，文本嵌入最大绝对误差为 $2.55\times10^{-7}$，均远小于数值校验容差，说明 NumPy 前向计算与教师 FP32 参考高度一致。
 
 在验证图库中，图像向量 L2 长度均在 1 附近；正确图文对的余弦相似度范围为 0.7432 至 0.8119，而最大非对角相似度为 0.6789，说明共享空间能区分验证集中的正确配对。需要强调，这 10 个样例是教师挑选的验证集，10/10 只说明代码与参考模型一致，不能等同于 20,000 条数据上的总体准确率。
 
@@ -354,7 +358,7 @@ I2T-05 & 图像→文本 & Preserving the Past for Museum Visitors of the Future
 
 \paragraph{可扩展性。}当前模型是固定 ViT-B-32 配置，视觉宽度、层数、头数和上下文长度写在代码结构中。若要支持更多 checkpoint，可读取 metadata 自动配置各层参数，并为文本塔加入真正的 padding-key mask。检索排序目前使用稳定的 Python 列表排序，Top-K 较小时已足够；大规模图库可进一步采用分块矩阵乘法或近似最近邻索引。
 
-\subsection{Personal Contribution（个人贡献）}
+\section{Personal Contribution（个人贡献）}
 本项目的核心工作由报告人围绕九个 TODO 独立完成，形成了从代码阅读、算法实现、数值验证到文档输出的完整过程，具体包括：
 \begin{enumerate}
     \item \textbf{代码结构与数据流梳理。}阅读教师提供的工程框架和预处理代码，确认图像张量布局、BPE token 格式、权重命名与 $[\text{out},\text{in}]$ 存储方式，并明确视觉塔取 CLS、文本塔取 EOT 的池化策略。
@@ -366,7 +370,7 @@ I2T-05 & 图像→文本 & Preserving the Past for Museum Visitors of the Future
 \end{enumerate}
 教师提供的预处理模块、FP32 权重、参考特征与测试脚手架作为项目基础，不计入个人贡献范围。
 
-\subsection{Conclusion}
+\section{Conclusion}
 本实验在仅使用 NumPy、Pillow 和 Python 标准库的条件下，完成了微调后 OpenCLIP ViT-B-32 的图像与文本前向推理，并实现了文字检索图片、图片检索 caption/headline 的双向检索。视觉塔与文本塔分别通过 patch embedding、多头注意力、Pre-Norm 残差结构和 12 层 Transformer 提取语义表示，再在 512 维共享空间中进行余弦匹配，完整覆盖了作业要求的九个 TODO。
 
 数值验证表明，实现生成的图像与文本嵌入均与教师 FP32 参考一致，对称 CLIP loss 为 $1.2922595728106223\times10^{-5}$，10 个双向验证用例全部命中。这一结果说明 patch 顺序、线性层权重转置、注意力掩码、CLS/EOT 池化、特征投影和归一化等关键细节均与参考模型保持一致。
