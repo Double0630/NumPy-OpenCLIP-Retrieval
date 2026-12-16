@@ -23,7 +23,7 @@
 
 ## 提交文件
 
-- `实验报告.pdf`：由 `report/main.tex` 实际编译生成的 10 页 A4 报告（正文 8 页）；
+- `实验报告.pdf`：由 `report/main.tex` 实际编译生成的 11 页 A4 报告（正文 9 页）；
 - `report/main.pdf`：同一 LaTeX 编译产物的副本；
 - `report/main.tex`：可在 Overleaf 选择 XeLaTeX 编译的源文件。
 
