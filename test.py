@@ -69,7 +69,7 @@ class Test:
     def interact(self, output=None):
         print('直接输入文字，或粘贴图片路径。输入 q 退出。')
         while True:
-            value = input('\n输入> ').strip()
+            value = input('\n你 > ').strip()
             if value.lower() in ('q', 'quit', 'exit'):
                 break
             if not value:
