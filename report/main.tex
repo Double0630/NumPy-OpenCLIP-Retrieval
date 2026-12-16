@@ -355,18 +355,23 @@ I2T-05 & 图像→文本 & Preserving the Past for Museum Visitors of the Future
 \paragraph{可扩展性。}当前模型是固定 ViT-B-32 配置，视觉宽度、层数、头数和上下文长度写在代码结构中。若要支持更多 checkpoint，可读取 metadata 自动配置各层参数，并为文本塔加入真正的 padding-key mask。检索排序目前使用稳定的 Python 列表排序，Top-K 较小时已足够；大规模图库可进一步采用分块矩阵乘法或近似最近邻索引。
 
 \subsection{Personal Contribution（个人贡献）}
-本项目由报告人围绕九个 TODO 完成以下工作：
+本项目的核心工作由报告人围绕九个 TODO 独立完成，形成了从代码阅读、算法实现、数值验证到文档输出的完整过程，具体包括：
 \begin{enumerate}
-    \item 独立补全图像塔与文本塔的 NumPy 前向计算，包括 patchify、多头注意力、Pre-Norm Transformer Block、CLS/EOT 池化、特征投影和 L2 归一化；
-    \item 实现图像—文本余弦相似度矩阵、稳定 Top-$K$ 排序以及双向对称 CLIP 对比损失；
-    \item 使用教师提供的 FP32 参考特征完成数值一致性校验，并运行 5 个文本到图像和 5 个图像到文本用例，整理 loss 与相似度结果；
-    \item 绘制项目结构图、撰写实验报告，并完成代码、README、依赖清单和 GitHub 仓库的整理与发布。
+    \item \textbf{代码结构与数据流梳理。}阅读教师提供的工程框架和预处理代码，确认图像张量布局、BPE token 格式、权重命名与 $[\text{out},\text{in}]$ 存储方式，并明确视觉塔取 CLS、文本塔取 EOT 的池化策略。
+    \item \textbf{视觉塔实现。}完成 patchify 的 reshape/transpose、patch 线性投影、CLS 与位置编码拼接，以及视觉多头注意力、Pre-Norm Transformer Block 和 12 层编码流程；最终完成 CLS 池化、$768\times512$ 投影和 L2 归一化。
+    \item \textbf{文本塔实现。}完成 token 与位置嵌入计算、带因果掩码的 12 层注意力、首个 EOT 定位与池化、$512\times512$ 文本投影和归一化，并核对无 padding-key mask 时的正确行为。
+    \item \textbf{检索与损失实现。}实现 $IT^\top$ 余弦相似度矩阵、稳定 Top-$K$ 排序和双向对称 CLIP 对比损失；在 softmax 与 log-sum-exp 中统一使用减最大值策略，避免 FP32 下的指数溢出。
+    \item \textbf{验证与结果分析。}使用教师提供的 FP32 参考特征完成图像、文本嵌入数值校验，并运行 5 个文本到图像与 5 个图像到文本用例；整理 loss、正确配对相似度与用例结果，同时说明 10 个精选样例不能代表 20,000 条数据的总体准确率。
+    \item \textbf{工程整理与报告撰写。}编写 README 和依赖清单，使用 Git LFS 管理大权重文件，绘制项目结构图并完成实验报告的撰写、排版和最终提交。
 \end{enumerate}
-教师提供的预处理模块、FP32 权重、参考特征和测试脚手架作为项目基础，不计入个人贡献范围。
+教师提供的预处理模块、FP32 权重、参考特征与测试脚手架作为项目基础，不计入个人贡献范围。
 
 \subsection{Conclusion}
-本实验完成了 OpenCLIP ViT-B-32 的 NumPy 前向推理，以及文字到图像、图像到文本的双向检索。9 个 TODO 全部实现，模型输出与教师 FP32 参考一致，对称 CLIP loss 数值有限且接近 0，10 个精选双向检索用例全部命中。实验加深了对 patch embedding、多头注意力、Pre-Norm 残差结构、因果掩码、CLS/EOT 池化、共享嵌入空间与对比学习的理解。
+本实验在仅使用 NumPy、Pillow 和 Python 标准库的条件下，完成了微调后 OpenCLIP ViT-B-32 的图像与文本前向推理，并实现了文字检索图片、图片检索 caption/headline 的双向检索。视觉塔与文本塔分别通过 patch embedding、多头注意力、Pre-Norm 残差结构和 12 层 Transformer 提取语义表示，再在 512 维共享空间中进行余弦匹配，完整覆盖了作业要求的九个 TODO。
 
+数值验证表明，实现生成的图像与文本嵌入均与教师 FP32 参考一致，对称 CLIP loss 为 $1.2922595728106223\times10^{-5}$，10 个双向验证用例全部命中。这一结果说明 patch 顺序、线性层权重转置、注意力掩码、CLS/EOT 池化、特征投影和归一化等关键细节均与参考模型保持一致。
+
+通过本实验，报告人加深了对多头自注意力、因果掩码、残差连接、对比学习和多模态共享表示的理解，也熟悉了在缺少深度学习框架时使用基础矩阵运算复现真实模型的流程。当前实现仍存在 CPU 推理较慢、配置固定等不足；后续可通过批量编码、矩阵化 GELU、嵌入缓存和自动读取模型配置等方式进一步提升效率与通用性。
 \newpage
 
 % ============================================================
